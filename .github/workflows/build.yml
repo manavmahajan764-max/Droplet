@@ -1,0 +1,256 @@
+name: Build Droplet Launcher
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Write the app
+        run: |
+          mkdir -p app/src/main/java/com/droplet/home app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.droplet.home'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.droplet.home'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+            <style name="Home" parent="android:Theme.DeviceDefault.NoActionBar">
+              <item name="android:windowShowWallpaper">true</item>
+              <item name="android:windowBackground">@android:color/transparent</item>
+              <item name="android:statusBarColor">@android:color/transparent</item>
+              <item name="android:navigationBarColor">@android:color/transparent</item>
+            </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
+            <application android:label="Droplet" android:theme="@style/Home">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:launchMode="singleTask" android:windowSoftInputMode="adjustPan">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.HOME"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/droplet/home/MainActivity.java <<'EOF'
+          package com.droplet.home;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.text.Editable;
+          import android.text.TextUtils;
+          import android.text.TextWatcher;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.animation.OvershootInterpolator;
+          import android.widget.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private final List<ResolveInfo> all = new ArrayList<>();
+              private final List<ResolveInfo> shown = new ArrayList<>();
+              private BaseAdapter adapter;
+              private EditText search;
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              private GradientDrawable glass(int radius) {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                          new int[]{0x66FFFFFF, 0x22BFE9FF, 0x33D9C8FF});
+                  g.setCornerRadius(dp(radius));
+                  g.setStroke(dp(1), 0x80FFFFFF);
+                  return g;
+              }
+
+              private TextView text(int size) {
+                  TextView t = new TextView(this);
+                  t.setTextSize(size);
+                  t.setTextColor(Color.WHITE);
+                  t.setGravity(Gravity.CENTER);
+                  t.setShadowLayer(8, 0, 2, 0x99000000);
+                  return t;
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setFitsSystemWindows(true);
+                  root.setPadding(dp(16), dp(16), dp(16), dp(12));
+
+                  LinearLayout drop = new LinearLayout(this);
+                  drop.setOrientation(LinearLayout.VERTICAL);
+                  drop.setBackground(glass(56));
+                  drop.setPadding(0, dp(14), 0, dp(18));
+                  TextClock time = new TextClock(this);
+                  time.setFormat12Hour("h:mm");
+                  time.setFormat24Hour("HH:mm");
+                  time.setTextSize(64);
+                  time.setTextColor(Color.WHITE);
+                  time.setGravity(Gravity.CENTER);
+                  time.setFontFeatureSettings("tnum");
+                  TextClock date = new TextClock(this);
+                  date.setFormat12Hour("EEEE, d MMMM");
+                  date.setFormat24Hour("EEEE, d MMMM");
+                  date.setTextColor(Color.WHITE);
+                  date.setGravity(Gravity.CENTER);
+                  drop.addView(time);
+                  drop.addView(date);
+                  root.addView(drop);
+
+                  GridView grid = new GridView(this);
+                  grid.setNumColumns(4);
+                  grid.setVerticalSpacing(dp(18));
+                  grid.setVerticalScrollBarEnabled(false);
+                  grid.setSelector(android.R.color.transparent);
+                  grid.setPadding(0, dp(20), 0, dp(20));
+                  grid.setClipToPadding(false);
+                  root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  search = new EditText(this);
+                  search.setHint("Search apps");
+                  search.setSingleLine(true);
+                  search.setTextColor(Color.WHITE);
+                  search.setHintTextColor(0xCCFFFFFF);
+                  search.setGravity(Gravity.CENTER);
+                  search.setBackground(glass(28));
+                  root.addView(search, new LinearLayout.LayoutParams(-1, dp(56)));
+                  setContentView(root);
+
+                  adapter = new BaseAdapter() {
+                      public int getCount() { return shown.size(); }
+                      public Object getItem(int i) { return shown.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View old, ViewGroup parent) {
+                          ResolveInfo app = shown.get(i);
+                          LinearLayout cell = new LinearLayout(MainActivity.this);
+                          cell.setOrientation(LinearLayout.VERTICAL);
+                          cell.setGravity(Gravity.CENTER);
+                          ImageView icon = new ImageView(MainActivity.this);
+                          icon.setImageDrawable(app.loadIcon(getPackageManager()));
+                          icon.setBackground(glass(24));
+                          icon.setPadding(dp(8), dp(8), dp(8), dp(8));
+                          cell.addView(icon, new LinearLayout.LayoutParams(dp(68), dp(68)));
+                          TextView name = text(12);
+                          name.setText(app.loadLabel(getPackageManager()));
+                          name.setSingleLine(true);
+                          name.setEllipsize(TextUtils.TruncateAt.END);
+                          cell.addView(name);
+                          String pkg = app.activityInfo.packageName;
+                          cell.setOnClickListener(v -> {
+                              Intent in = new Intent(Intent.ACTION_MAIN)
+                                      .addCategory(Intent.CATEGORY_LAUNCHER)
+                                      .setClassName(pkg, app.activityInfo.name)
+                                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(in);
+                          });
+                          cell.setOnLongClickListener(v -> {
+                              startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                      Uri.parse("package:" + pkg)));
+                              return true;
+                          });
+                          cell.setOnTouchListener((v, e) -> {
+                              int a = e.getAction();
+                              if (a == MotionEvent.ACTION_DOWN) {
+                                  v.animate().scaleX(0.86f).scaleY(0.9f).setDuration(90).start();
+                              } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                                  v.animate().scaleX(1f).scaleY(1f).setDuration(380)
+                                          .setInterpolator(new OvershootInterpolator(3f)).start();
+                              }
+                              return false;
+                          });
+                          return cell;
+                      }
+                  };
+                  grid.setAdapter(adapter);
+
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { filter(); }
+                      public void afterTextChanged(Editable s) {}
+                  });
+              }
+
+              private void filter() {
+                  String q = search.getText().toString().toLowerCase();
+                  shown.clear();
+                  for (ResolveInfo r : all) {
+                      if (r.loadLabel(getPackageManager()).toString().toLowerCase().contains(q)) shown.add(r);
+                  }
+                  adapter.notifyDataSetChanged();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  all.clear();
+                  all.addAll(getPackageManager().queryIntentActivities(
+                          new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
+                  Collections.sort(all, new ResolveInfo.DisplayNameComparator(getPackageManager()));
+                  filter();
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  search.setText("");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  search.setText("");
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droplet-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
